@@ -1,0 +1,7 @@
+/codexapi
+/.env
+/.env.*
+credentials.env
+auth.json
+*.pem
+*.key
