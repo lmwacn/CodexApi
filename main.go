@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"io"
 	"log"
-	"mime"
 	"net/http"
 	"os"
 	"strings"
@@ -20,6 +18,7 @@ import (
 const (
 	tokenEnv          = "CODEX_API_TOKEN"
 	generationTimeout = 3 * time.Minute
+	requestTimeout    = time.Minute
 	maxBodyBytes      = 16 << 10
 )
 
@@ -28,6 +27,8 @@ type imageAPI struct {
 	codex    codexCLI
 	images   *imageStore
 	inFlight sync.Mutex
+	jobMu    sync.Mutex
+	jobs     map[string]imageJob
 }
 
 func main() {
@@ -47,15 +48,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	api := &imageAPI{token: sha256.Sum256([]byte(token)), codex: codex, images: images}
+	api := &imageAPI{token: sha256.Sum256([]byte(token)), codex: codex, images: images, jobs: make(map[string]imageJob)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/images/generations", api.generate)
+	mux.HandleFunc("GET /v1/images/jobs/{id}", api.getJob)
 	server := &http.Server{
 		Addr:              *addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      generationTimeout + uploadTimeout + 15*time.Second,
+		ReadTimeout:       requestTimeout,
+		WriteTimeout:      requestTimeout + generationTimeout + uploadTimeout + 15*time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    8 << 10,
 	}
@@ -64,75 +66,60 @@ func main() {
 }
 
 func (api *imageAPI) generate(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	headers := r.Header.Values("Authorization")
-	if len(headers) != 1 || !api.authorized(headers[0]) {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, http.StatusUnauthorized, "需要有效的 Bearer token")
+	if !api.authenticate(w, r) {
 		return
 	}
-
-	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if mediaType != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "请求需要使用 application/json")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	var input struct {
-		Prompt         string `json:"prompt"`
-		ResponseFormat string `json:"response_format"`
-	}
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(&input)
-	if err == nil {
-		var extra json.RawMessage
-		err = decoder.Decode(&extra)
-		if err == io.EOF {
-			err = nil
-		} else if err == nil {
-			err = errors.New("请求包含多个 JSON 值")
-		}
-	}
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		writeError(w, http.StatusRequestEntityTooLarge, "请求体超过 16 KiB")
-		return
-	}
-	prompt := strings.TrimSpace(input.Prompt)
-	if err != nil || prompt == "" {
-		writeError(w, http.StatusBadRequest, "请求需要包含非空的 prompt 字符串")
-		return
-	}
-	switch input.ResponseFormat {
-	case "", "png":
-	case "url":
-		if api.images == nil {
-			writeError(w, http.StatusServiceUnavailable, "未配置图片下载链接")
-			return
-		}
-	default:
-		writeError(w, http.StatusBadRequest, "response_format 需要是 png 或 url")
-		return
-	}
-
 	if !api.inFlight.TryLock() {
 		writeError(w, http.StatusTooManyRequests, "已有生图任务正在运行")
 		return
 	}
-	defer api.inFlight.Unlock()
+	background := false
+	var input imageRequest
+	defer func() {
+		if !background {
+			input.cleanup()
+			api.inFlight.Unlock()
+		}
+	}()
+
+	input, err := readImageRequest(w, r)
+	if err != nil {
+		writeError(w, err.status, err.message)
+		return
+	}
+	if input.count() > 1 && input.ResponseFormat == "png" {
+		writeError(w, http.StatusBadRequest, "批量生图需要使用 url 返回格式")
+		return
+	}
+	if api.images == nil && (input.count() > 1 || input.ResponseFormat == "url") {
+		writeError(w, http.StatusServiceUnavailable, "未配置图片下载链接")
+		return
+	}
+
+	if input.count() > 1 {
+		job, err := api.startJob(input.count())
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "暂时无法创建生图任务")
+			return
+		}
+		background = true
+		go api.runJob(job.ID, input)
+		w.Header().Set("Location", "/v1/images/jobs/"+job.ID)
+		writeJSON(w, http.StatusAccepted, job)
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), generationTimeout)
 	defer cancel()
-	image, err := api.codex.generate(ctx, prompt)
-	if err != nil {
+	image, runErr := api.codex.generate(ctx, input.Prompt, input.references)
+	if runErr != nil {
 		switch ctx.Err() {
 		case context.Canceled:
 			return
 		case context.DeadlineExceeded:
 			writeError(w, http.StatusGatewayTimeout, "Codex 生图超时")
 		default:
-			log.Printf("Codex 生图失败: %v", err)
+			log.Printf("Codex 生图失败: %v", runErr)
 			writeError(w, http.StatusBadGateway, "Codex 未返回有效的 PNG")
 		}
 		return
@@ -158,6 +145,17 @@ func (api *imageAPI) generate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(image)
 }
 
+func (api *imageAPI) authenticate(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	headers := r.Header.Values("Authorization")
+	if len(headers) == 1 && api.authorized(headers[0]) {
+		return true
+	}
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	writeError(w, http.StatusUnauthorized, "需要有效的 Bearer token")
+	return false
+}
+
 func (api *imageAPI) authorized(header string) bool {
 	scheme, token, ok := strings.Cut(header, " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
@@ -168,7 +166,11 @@ func (api *imageAPI) authorized(header string) bool {
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+	_ = json.NewEncoder(w).Encode(value)
 }

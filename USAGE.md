@@ -1,10 +1,10 @@
 # Codex 生图 API 使用文档
 
-调用 `POST /v1/images/generations`，每次根据文字描述生成一张 PNG。国内调用建议用 `url` 模式，通过独立的下载域名获取图片。
+调用 `POST /v1/images/generations`，可根据文字和参考图生成一张或多张 PNG。国内调用建议用 `url` 模式，通过独立的下载域名获取图片。
 
 ## 鉴权和请求参数
 
-将分配给你的 HTTP token 配置为环境变量 `CODEX_API_TOKEN`。生图请求使用 `Authorization: Bearer <token>` 和 `Content-Type: application/json`。
+将分配给你的 HTTP token 配置为环境变量 `CODEX_API_TOKEN`。提交生图和查询任务都需要 `Authorization: Bearer <token>`。纯文字请求使用 `application/json`，上传参考图使用 `multipart/form-data`。
 
 将 `CODEX_API_BASE_URL` 设为部署地址。本地默认地址为 `http://127.0.0.1:8080`，远程调用请使用部署方提供的 HTTPS 地址。以下命令在 Bash 和 Zsh 中可用。
 
@@ -15,9 +15,11 @@ CODEX_API_BASE_URL=http://127.0.0.1:8080
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `prompt` | 字符串，必填 | 描述想要的图片，例如主体、构图和风格。去除首尾空白后不能为空。 |
-| `response_format` | 字符串，选填 | `url` 返回下载链接。`png` 返回 PNG 文件，也可省略该字段。 |
+| `n` | 整数，选填 | 生成张数，可填 1 到 4，默认 1。 |
+| `response_format` | 字符串，选填 | 单张默认返回 `png`，也可选 `url`。多张默认返回下载链接，使用 `url` 或省略该字段。 |
+| `reference_images` | 文件，选填 | 仅用于表单。每张图使用一个同名字段，按提交顺序传给 Codex，最多 4 张。 |
 
-请求体上限为 16 KiB。每个请求只接收一个 JSON 对象。
+每个 JSON 请求接收一个对象，大小上限为 16 KiB。参考图支持 PNG 和 JPEG，每张最多 6 MiB，宽高各不超过 4096 像素。使用 `curl -F` 时由 curl 自动设置表单请求头。
 
 ## 获取链接并下载图片
 
@@ -58,9 +60,41 @@ curl --fail --silent --show-error --max-time 215 \
 
 成功响应为 `200 OK`，`Content-Type` 是 `image/png`，响应体是 PNG 二进制。
 
+## 使用多张参考图生成多张图片
+
+一次提交两张参考图并生成两张成品。每张成品都会使用同一组参考图。纯文字批量生成也可以使用 JSON，例如 `{"prompt":"两张风格不同的湖边公园插画","n":2}`。需要单张带参考图时，省略 `n` 或填写 `1`，服务会同步返回结果。
+
+```sh
+job=$(curl --fail --silent --show-error --max-time 75 \
+  -H "Authorization: Bearer ${CODEX_API_TOKEN:?请先配置 HTTP token}" \
+  --form-string 'prompt=参考第一张图的配色和第二张图的构图，生成白底海报' \
+  --form-string 'n=2' \
+  -F 'reference_images=@colors.png' \
+  -F 'reference_images=@layout.jpg' \
+  "${CODEX_API_BASE_URL%/}/v1/images/generations") &&
+job_id=$(printf '%s\n' "$job" | jq -er '.id')
+```
+
+服务接收批量请求后立即返回 `202 Accepted`，响应体包含 `id`、`status`、`total` 和 `completed`。每隔几秒查询一次进度。
+
+```sh
+curl --fail --silent --show-error --max-time 15 \
+  -H "Authorization: Bearer ${CODEX_API_TOKEN:?请先配置 HTTP token}" \
+  "${CODEX_API_BASE_URL%/}/v1/images/jobs/${job_id:?请先提交任务}"
+```
+
+| `status` | 含义 |
+| --- | --- |
+| `running` | 正在生成，`completed` 表示已上传的张数。 |
+| `succeeded` | 全部完成，按顺序读取 `images` 中的 `url` 和 `expires_at`。 |
+| `partial` | 遇到错误后停止，`images` 包含已经成功的结果，`error` 说明失败原因。 |
+| `failed` | 没有可下载的结果，查看 `error`。 |
+
+任务结束后可在 15 分钟内查询结果并下载。任务状态保存在内存中，服务重启后需要重新提交尚未完成的任务。
+
 ## 超时和错误处理
 
-接口会同步等待生图完成。建议将生图请求的客户端超时设为 **215 秒**。服务一次处理一个生图请求，忙时返回 `429`。链接模式下，如果只有下载失败，先在有效期内重试下载。
+单张请求同步等待生图完成。纯文字单张请求建议使用 **215 秒**超时，上传参考图时建议使用 **275 秒**。服务一次处理一个生图请求或批量任务，忙时返回 `429`，此时仍可查询任务。链接模式下，如果只有下载失败，先在有效期内重试下载。
 
 生图服务的错误响应包含 `error` 字段，例如 `{"error":"已有生图任务正在运行"}`。
 
@@ -68,8 +102,9 @@ curl --fail --silent --show-error --max-time 215 \
 | --- | --- |
 | `400` | 检查 JSON、`prompt` 和 `response_format`，并移除未定义字段。 |
 | `401` | 检查生图 token 和 `Authorization` 请求头。 |
-| `413` | 缩短请求体，使其低于 16 KiB。 |
-| `415` | 将请求的 `Content-Type` 设为 `application/json`。 |
+| 查询时 `404` | 检查任务 ID。任务可能已过期，或服务已重启。 |
+| `413` | 缩短 JSON，或压缩参考图并检查上传数量。 |
+| `415` | 使用 `application/json` 或 `multipart/form-data`。 |
 | `429` | 等当前任务结束后再试。程序并行调用时，可在调用侧排队。 |
 | `502` | 生图或上传失败。稍后可重新发起生图请求。 |
 | `503` | 当前服务未启用链接模式。可改用 `png`。 |

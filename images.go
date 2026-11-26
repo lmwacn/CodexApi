@@ -55,23 +55,34 @@ func configureImageStore() (*imageStore, error) {
 }
 
 func (s *imageStore) publish(ctx context.Context, image []byte) (imageLink, error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
+	key, err := s.upload(ctx, image)
+	if err != nil {
 		return imageLink{}, err
 	}
-	key := oss.Ptr("generated/" + hex.EncodeToString(id[:]) + ".png")
-	bucket := oss.Ptr(s.bucket)
+	return s.sign(ctx, key, time.Now().UTC().Add(linkLifetime))
+}
+
+func (s *imageStore) upload(ctx context.Context, image []byte) (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	key := "generated/" + hex.EncodeToString(id[:]) + ".png"
 
 	_, err := s.client.PutObject(ctx, &oss.PutObjectRequest{
-		Bucket: bucket, Key: key, Body: bytes.NewReader(image),
+		Bucket: oss.Ptr(s.bucket), Key: oss.Ptr(key), Body: bytes.NewReader(image),
 		ContentType: oss.Ptr("image/png"), CacheControl: oss.Ptr("private, no-store"),
 	})
 	if err != nil {
-		return imageLink{}, fmt.Errorf("OSS PutObject: %w", err)
+		return "", fmt.Errorf("OSS PutObject: %w", err)
 	}
+	return key, nil
+}
+
+func (s *imageStore) sign(ctx context.Context, key string, expiresAt time.Time) (imageLink, error) {
 	result, err := s.client.Presign(ctx, &oss.GetObjectRequest{
-		Bucket: bucket, Key: key,
-	}, oss.PresignExpires(linkLifetime))
+		Bucket: oss.Ptr(s.bucket), Key: oss.Ptr(key),
+	}, oss.PresignExpiration(expiresAt))
 	if err != nil {
 		// SDK 的错误可能含签名参数，不写入服务日志。
 		return imageLink{}, errors.New("OSS GET URL 签名失败")
