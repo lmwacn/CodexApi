@@ -48,10 +48,10 @@ func Find() (CLI, error) {
 	return CLI{binary: binary, imageRoot: filepath.Join(home, "generated_images")}, nil
 }
 
-func (cli CLI) Generate(ctx context.Context, req imagegen.Request, receive func(imagegen.Image) error) error {
+func (cli CLI) Generate(ctx context.Context, req imagegen.Request, receive func(imagegen.Image) error) (int, error) {
 	workDir, err := os.MkdirTemp("", "codexapi-")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer removeTemp(workDir)
 
@@ -80,7 +80,7 @@ func (cli CLI) Generate(ctx context.Context, req imagegen.Request, receive func(
 	for _, variable := range os.Environ() {
 		name, _, _ := strings.Cut(variable, "=")
 		switch name {
-		case "CODEX_API_TOKEN", "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET",
+		case "CODEX_API_TOKEN", "CODEX_API_KEYS_FILE", "CODEX_USAGE_DB_PATH", "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET",
 			"COS_SECRET_ID", "COS_SECRET_KEY", "COS_SESSION_TOKEN":
 			continue
 		default:
@@ -99,9 +99,9 @@ func (cli CLI) Generate(ctx context.Context, req imagegen.Request, receive func(
 	threadID, completed := generationEvents(output)
 	if threadID == "" {
 		if runErr != nil {
-			return runErr
+			return 0, runErr
 		}
-		return errors.New("缺少 Codex 会话 ID")
+		return 0, errors.New("缺少 Codex 会话 ID")
 	}
 	imageDir := filepath.Join(cli.imageRoot, threadID)
 	defer removeTemp(imageDir)
@@ -109,9 +109,10 @@ func (cli CLI) Generate(ctx context.Context, req imagegen.Request, receive func(
 		runErr = errors.New("Codex 会话未完成")
 	}
 	if req.Count == 1 && runErr != nil {
-		return runErr
+		receive = nil
 	}
-	return errors.Join(runErr, collectGeneratedPNGs(imageDir, req.Count, receive))
+	generated, err := collectGeneratedPNGs(imageDir, req.Count, receive)
+	return generated, errors.Join(runErr, err)
 }
 
 func generationEvents(output []byte) (threadID string, completed bool) {
@@ -135,39 +136,45 @@ func generationEvents(output []byte) (threadID string, completed bool) {
 	return threadID, completed
 }
 
-func collectGeneratedPNGs(dir string, count int, receive func(imagegen.Image) error) error {
+func collectGeneratedPNGs(dir string, count int, receive func(imagegen.Image) error) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	files := make([]os.FileInfo, 0, count)
 	for _, entry := range entries {
 		if filepath.Ext(entry.Name()) == ".png" && entry.Type().IsRegular() {
 			info, err := entry.Info()
 			if err != nil {
-				return err
+				return 0, err
 			}
 			files = append(files, info)
 		}
 	}
-	if len(files) > count {
-		return fmt.Errorf("Codex 生成了 %d 张 PNG，超过请求的 %d 张", len(files), count)
-	}
 	// Codex 顺序出图，文件名随机，按文件写入时间保留输出顺序。
 	sort.SliceStable(files, func(i, j int) bool { return files[i].ModTime().Before(files[j].ModTime()) })
+	var collectionErr error
+	if len(files) > count {
+		collectionErr = fmt.Errorf("Codex 生成了 %d 个 PNG 文件，超过请求的 %d 张", len(files), count)
+	}
+	generated := 0
 	for _, file := range files {
 		data, err := readGeneratedPNG(filepath.Join(dir, file.Name()))
 		if err != nil {
-			return err
+			if collectionErr == nil {
+				collectionErr = err
+			}
+			continue
 		}
-		if err := receive(imagegen.Image{Data: data, ContentType: "image/png"}); err != nil {
-			return err
+		generated++
+		if receive != nil && collectionErr == nil {
+			collectionErr = receive(imagegen.Image{Data: data, ContentType: "image/png"})
 		}
 	}
-	if len(files) != count {
-		return fmt.Errorf("Codex 只生成了 %d/%d 张 PNG", len(files), count)
+	if collectionErr == nil && generated != count {
+		collectionErr = fmt.Errorf("Codex 只生成了 %d/%d 张 PNG", generated, count)
 	}
-	return nil
+	return generated, collectionErr
 }
 
 func readGeneratedPNG(path string) ([]byte, error) {

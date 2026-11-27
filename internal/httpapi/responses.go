@@ -48,9 +48,10 @@ func resolveFormat(value string, count int) (responseFormat, *inputError) {
 	}
 }
 
-func writeImage(w http.ResponseWriter, image imagegen.Image) {
+func writeImage(w http.ResponseWriter, image imagegen.Image) error {
 	w.Header().Set("Content-Type", image.ContentType)
-	_, _ = w.Write(image.Data)
+	_, err := w.Write(image.Data)
+	return err
 }
 
 func writeDownloadLink(w http.ResponseWriter, link imagegen.DownloadLink) {

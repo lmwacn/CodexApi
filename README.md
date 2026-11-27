@@ -52,7 +52,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o codexapi .
 
 将二进制安装到 `/usr/local/bin/codexapi`，并在服务用户的 `PATH` 中安装 Codex CLI。使用专用系统用户 `codexapi`，确保该用户有可写的 home 目录，再以该用户登录 Codex。无图形界面的服务器可以执行 `codex login --device-auth`。服务默认从该用户的 `~/.codex` 读取 Codex 登录状态，也可通过绝对路径 `CODEX_HOME` 指定目录。
 
-创建仅 root 可读的 `/etc/codexapi.env`（权限 `0600`），写入一行 `CODEX_API_TOKEN=<openssl rand -hex 32 的输出>`。此 token 只用于 HTTP 鉴权。更新文件后重启服务即可更换 token。
+创建仅 root 可读的 `/etc/codexapi.env`（权限 `0600`），写入一行 `CODEX_API_TOKEN=<openssl rand -hex 32 的输出>`。此 token 只用于 HTTP 鉴权，在用量表中以 `default` 记录。更新文件后重启服务即可更换 token。
 
 将以下配置保存为 `/etc/systemd/system/codexapi.service`，并确保 `PATH` 包含 Codex CLI 的安装目录。
 
@@ -105,4 +105,39 @@ sudo systemctl enable --now codexapi.service
 
 新增响应格式时，在 `httpapi` 增加格式选择和对应的响应函数。新增存储时，实现 `imagegen.ImageStore`，再在启动配置中注册；支持从存储读取参考图时，再实现 `imagegen.ReferenceReader`。
 
-后续扩展多 Key 时，鉴权层可为调用方提供稳定的 `key_id`，通过请求上下文传给单张和后台批量任务。用量采集可以在生成流程记录每张图片的实际尝试和结果，再按 Key 和任务聚合。若要统计上游 Codex 凭据的消耗，可另记上游凭据 ID。原始密钥只参与鉴权。
+## 多 Key 与用量记录
+
+可通过 `CODEX_API_KEYS_FILE` 加载多枚 HTTP Key。文件由服务用户读取，建议权限为 `0600`。以下格式中的 token 均为占位符，每个调用方使用独立的随机 token。
+
+```json
+{
+  "team-a": "replace-with-the-team-a-token",
+  "team-b": "replace-with-the-team-b-token"
+}
+```
+
+可同时配置原有 `CODEX_API_TOKEN`。每个 Key 有稳定的 `key_id`，轮换 token 时保留 ID 可继续按原 ID 汇总。配置在服务启动时加载。批量任务可由提交任务的 Key ID 查询。
+
+用量库默认是工作目录下的 `codexapi-usage.db`，可用 `CODEX_USAGE_DB_PATH` 指定持久化路径。SQLite 记录已鉴权的生图提交，包括忙时被拒的请求。处理完毕后更新最终状态。服务重启时，未写入最终状态的记录会标记为 `interrupted`。一个数据库文件由一个服务实例使用。
+
+记录包含请求时间、完成时间、Key ID、客户端和直连 IP、User-Agent、提示词、参考图张数或对象键、请求张数、实际生成张数、已交付张数、HTTP 状态、任务 ID、错误及图片元数据。存储图片记录对象键和去掉签名参数的 URL。直接返回的 PNG 有张数和大小。用量以生图请求和图片为单位。
+
+服务默认根据直连地址记录客户端 IP。部署在反向代理后时，`CODEX_TRUSTED_PROXY_CIDRS` 可配置可信代理网段，多个 CIDR 用逗号分隔。代理链应由可信代理正确追加或覆盖 `X-Forwarded-For`。
+
+用 `sqlite3` 按 Key 汇总，或者按请求号查看单条记录。
+
+```sql
+SELECT key_id,
+       COUNT(*) AS requests,
+       COALESCE(SUM(requested_count), 0) AS requested,
+       COALESCE(SUM(generated_count), 0) AS generated,
+       COALESCE(SUM(delivered_count), 0) AS delivered
+FROM generation_requests
+GROUP BY key_id;
+
+SELECT key_id, client_ip, prompt, status, images_json
+FROM generation_requests
+WHERE id = 123;
+```
+
+用量库包含提示词和 IP，备份及访问权限按业务需要管理。下载签名及 Authorization 请求头不进入用量表。

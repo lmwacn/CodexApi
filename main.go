@@ -5,22 +5,26 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/lmwacn/CodexApi/internal/codex"
 	"github.com/lmwacn/CodexApi/internal/httpapi"
 	"github.com/lmwacn/CodexApi/internal/imagegen"
 	"github.com/lmwacn/CodexApi/internal/storage"
+	"github.com/lmwacn/CodexApi/internal/usage"
 )
 
 func main() {
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP 监听地址")
 	flag.Parse()
 
-	token := os.Getenv("CODEX_API_TOKEN")
-	if token == "" || len(strings.Fields(token)) != 1 || strings.TrimSpace(token) != token {
-		log.Fatal("请设置非空且不含空白的 CODEX_API_TOKEN")
+	keys, err := httpapi.LoadKeys(os.Getenv("CODEX_API_TOKEN"), os.Getenv("CODEX_API_KEYS_FILE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	trusted, err := httpapi.TrustedProxies(os.Getenv("CODEX_TRUSTED_PROXY_CIDRS"))
+	if err != nil {
+		log.Fatal(err)
 	}
 	generator, err := codex.Find()
 	if err != nil {
@@ -30,11 +34,21 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	database := os.Getenv("CODEX_USAGE_DB_PATH")
+	if database == "" {
+		database = "codexapi-usage.db"
+	}
+	audit, err := usage.Open(database)
+	if err != nil {
+		log.Fatalf("打开用量数据库失败: %v", err)
+	}
+	defer audit.Close()
 
 	const requestTimeout = time.Minute
 	server := &http.Server{
-		Addr:              *addr,
-		Handler:           httpapi.New(token, imagegen.New(generator, store), references),
+		Addr: *addr,
+		Handler: httpapi.New(keys, imagegen.New(generator, store), references,
+			httpapi.Options{Audit: audit, TrustedProxies: trusted}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       requestTimeout,
 		WriteTimeout:      requestTimeout + imagegen.GenerationTimeout + imagegen.StorageTimeout + 15*time.Second,

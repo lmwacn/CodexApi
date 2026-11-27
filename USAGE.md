@@ -6,6 +6,8 @@
 
 将分配给你的 HTTP token 配置为环境变量 `CODEX_API_TOKEN`。提交生图和查询任务都需要 `Authorization: Bearer <token>`。纯文字请求使用 `application/json`，上传参考图使用 `multipart/form-data`。
 
+部署方可为每个调用方发独立的 Key。批量任务需要用提交任务的 Key 查询。已纳入用量记录的生图请求会在响应头返回 `X-Request-ID`，可用它与部署方核对请求结果。
+
 将 `CODEX_API_BASE_URL` 设为部署地址。本地默认地址为 `http://127.0.0.1:8080`，远程调用请使用部署方提供的 HTTPS 地址。以下命令在 Bash 和 Zsh 中可用。
 
 ```sh

@@ -2,6 +2,8 @@
 /.env
 /.env.*
 credentials.env
+codexapi-keys.json
+codexapi-usage.db*
 auth.json
 *.pem
 *.key

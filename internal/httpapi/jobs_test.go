@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"image"
 	"image/jpeg"
@@ -22,6 +23,7 @@ import (
 	"github.com/lmwacn/CodexApi/internal/codex"
 	"github.com/lmwacn/CodexApi/internal/imagegen"
 	"github.com/lmwacn/CodexApi/internal/storage"
+	"github.com/lmwacn/CodexApi/internal/usage"
 )
 
 func TestBatchWithReferences(t *testing.T) {
@@ -119,17 +121,37 @@ printf '{"type":"turn.completed"}\n'
 		t.Fatal(err)
 	}
 	store := storage.NewOSS(client, "test-bucket", "images.example.com")
-	mux := New("test-token", imagegen.New(generator, store), store)
+	keyFile := filepath.Join(dir, "keys.json")
+	if err := os.WriteFile(keyFile, []byte(`{"client-a":"test-token","client-b":"other-token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := LoadKeys("", keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "usage.db")
+	audit, err := usage.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+	proxies, err := TrustedProxies("127.0.0.1/32,198.51.100.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := imagegen.New(generator, store)
+	mux := New(keys, service, store, Options{Audit: audit, TrustedProxies: proxies})
 
 	for _, want := range []struct {
 		prompt string
 		status string
 		count  int
+		made   int
 		err    string
 	}{
-		{"Combine the attached references.", "succeeded", 2, ""},
-		{"Combine the attached references.", "partial", 1, "第 2 张图片上传失败"},
-		{"fixture for missing output", "partial", 1, "生成未完成，已取得 1/2 张图片"},
+		{"Combine the attached references.", "succeeded", 2, 2, ""},
+		{"Combine the attached references.", "partial", 1, 2, "第 2 张图片上传失败"},
+		{"fixture for missing output", "partial", 1, 1, "生成未完成，已取得 1/2 张图片"},
 	} {
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
@@ -157,16 +179,30 @@ printf '{"type":"turn.completed"}\n'
 		post := httptest.NewRequest(http.MethodPost, "/v1/images/generations", &body)
 		post.Header.Set("Content-Type", form.FormDataContentType())
 		post.Header.Set("Authorization", "Bearer test-token")
+		post.Header.Set("X-Forwarded-For", "203.0.113.9, 198.51.100.1")
+		post.Header.Set("User-Agent", "test-client")
+		post.RemoteAddr = "127.0.0.1:1234"
 		submitted := httptest.NewRecorder()
 		mux.ServeHTTP(submitted, post)
 		if submitted.Code != http.StatusAccepted {
 			t.Fatalf("submit: %d %s", submitted.Code, submitted.Body)
 		}
 		location := submitted.Header().Get("Location")
+		requestID := submitted.Header().Get("X-Request-ID")
+		if requestID == "" {
+			t.Fatal("missing request ID")
+		}
 		unauthorized := httptest.NewRecorder()
 		mux.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, location, nil))
 		if unauthorized.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated poll: %d", unauthorized.Code)
+		}
+		crossKey := httptest.NewRequest(http.MethodGet, location, nil)
+		crossKey.Header.Set("Authorization", "Bearer other-token")
+		forbidden := httptest.NewRecorder()
+		mux.ServeHTTP(forbidden, crossKey)
+		if forbidden.Code != http.StatusNotFound {
+			t.Fatalf("cross-key poll: %d", forbidden.Code)
 		}
 
 		deadline := time.Now().Add(5 * time.Second)
@@ -188,6 +224,7 @@ printf '{"type":"turn.completed"}\n'
 						t.Fatal("missing signed download URL")
 					}
 				}
+				checkBatchAudit(t, dbPath, requestID, job, want.prompt, want.made)
 				break
 			}
 			if time.Now().After(deadline) {
@@ -201,6 +238,8 @@ printf '{"type":"turn.completed"}\n'
 		`{"prompt":"Combine the two references","reference_objects":["references/colors.png","references/layout.jpg"]}`))
 	post.Header.Set("Content-Type", "application/json")
 	post.Header.Set("Authorization", "Bearer test-token")
+	post.RemoteAddr = "192.0.2.8:1234"
+	post.Header.Set("X-Forwarded-For", "203.0.113.99")
 	received := httptest.NewRecorder()
 	mux.ServeHTTP(received, post)
 	if received.Code != http.StatusOK || received.Header().Get("Content-Type") != "image/png" ||
@@ -210,5 +249,70 @@ printf '{"type":"turn.completed"}\n'
 	calls, err := os.ReadFile(filepath.Join(dir, "invocations"))
 	if err != nil || string(calls) != "2\n2\n2\n1\n" {
 		t.Fatalf("expected one Codex invocation per request: %q (%v)", calls, err)
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var clientIP string
+	var images string
+	err = db.QueryRow("SELECT client_ip, images_json FROM generation_requests WHERE id = ?", received.Header().Get("X-Request-ID")).Scan(&clientIP, &images)
+	if err != nil || clientIP != "192.0.2.8" || strings.Contains(images, "url") {
+		t.Fatalf("direct PNG audit: %s %s %v", clientIP, images, err)
+	}
+
+	release, acquired := service.TryAcquire()
+	if !acquired {
+		t.Fatal("service unexpectedly busy")
+	}
+	busy := httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	busy.Header.Set("Authorization", "Bearer other-token")
+	rejected := httptest.NewRecorder()
+	mux.ServeHTTP(rejected, busy)
+	release()
+	var key, status string
+	var resultCode int
+	err = db.QueryRow("SELECT key_id, status, http_status FROM generation_requests WHERE id = ?",
+		rejected.Header().Get("X-Request-ID")).Scan(&key, &status, &resultCode)
+	if err != nil || rejected.Code != http.StatusTooManyRequests || key != "client-b" || status != "rejected" || resultCode != 429 {
+		t.Fatalf("busy request audit: %d %s %s %d %v", rejected.Code, key, status, resultCode, err)
+	}
+}
+
+func checkBatchAudit(t *testing.T, path, id string, job jobResponse, prompt string, made int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var key, ip, peer, agent, storedPrompt, jobID, status, images string
+	var requested, references, generated, delivered, httpStatus int
+	err = db.QueryRow(`SELECT key_id, client_ip, peer_ip, user_agent, prompt, job_id, status,
+		requested_count, reference_count, generated_count, delivered_count, http_status, images_json
+		FROM generation_requests WHERE id = ?`, id).
+		Scan(&key, &ip, &peer, &agent, &storedPrompt, &jobID, &status,
+			&requested, &references, &generated, &delivered, &httpStatus, &images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != "client-a" || ip != "203.0.113.9" || peer != "127.0.0.1" || agent != "test-client" ||
+		storedPrompt != prompt || jobID != job.ID || status != job.Status || requested != 2 || references != 2 ||
+		generated != made || delivered != job.Completed || httpStatus != 202 {
+		t.Fatal("recorded request or counts do not match")
+	}
+	var outputs []usage.Image
+	if err := json.Unmarshal([]byte(images), &outputs); err != nil || len(outputs) != made {
+		t.Fatalf("unexpected recorded images: %s, %v", images, err)
+	}
+	for i, out := range outputs {
+		if out.Bytes <= 0 || strings.Contains(out.URL, "?") {
+			t.Fatalf("unexpected image metadata: %+v", out)
+		}
+		if i < delivered && (out.Store != "oss" || !strings.HasPrefix(out.Key, "generated/") ||
+			!strings.HasPrefix(job.Images[i].URL, out.URL+"?")) {
+			t.Fatalf("missing persisted image address: %+v", out)
+		}
 	}
 }

@@ -17,7 +17,7 @@ const (
 )
 
 type Generator interface {
-	Generate(ctx context.Context, req Request, receive func(Image) error) error
+	Generate(ctx context.Context, req Request, receive func(Image) error) (generated int, err error)
 }
 
 type Image struct {
@@ -28,6 +28,12 @@ type Image struct {
 type ObjectRef struct {
 	Store string
 	Key   string
+}
+
+type Output struct {
+	Ref   ObjectRef
+	URL   string
+	Bytes int
 }
 
 type DownloadLink struct {
@@ -73,33 +79,33 @@ func (s *Service) CanPublish() bool {
 	return s.store != nil
 }
 
-func (s *Service) Generate(ctx context.Context, req Request) (Image, error) {
+func (s *Service) Generate(ctx context.Context, req Request) (Image, int, error) {
 	var image Image
 	ctx, cancel := context.WithTimeout(ctx, GenerationTimeout)
 	defer cancel()
-	err := s.generator.Generate(ctx, req, func(result Image) error {
+	generated, err := s.generator.Generate(ctx, req, func(result Image) error {
 		image = result
 		return nil
 	})
 	if ctx.Err() != nil {
-		return Image{}, ctx.Err()
+		return Image{}, generated, ctx.Err()
 	}
-	return image, err
+	return image, generated, err
 }
 
-func (s *Service) Publish(ctx context.Context, image Image) (DownloadLink, error) {
+func (s *Service) Publish(ctx context.Context, image Image) (DownloadLink, ObjectRef, error) {
 	ctx, cancel := context.WithTimeout(ctx, StorageTimeout)
 	defer cancel()
 	ref, err := s.store.Put(ctx, image)
 	if err != nil {
 		if ctx.Err() != nil {
-			return DownloadLink{}, ctx.Err()
+			return DownloadLink{}, ref, ctx.Err()
 		}
-		return DownloadLink{}, err
+		return DownloadLink{}, ref, err
 	}
 	link, err := s.store.SignDownload(ctx, ref, time.Now().UTC().Add(linkLifetime))
 	if ctx.Err() != nil {
-		return DownloadLink{}, ctx.Err()
+		return DownloadLink{}, ref, ctx.Err()
 	}
-	return link, err
+	return link, ref, err
 }
