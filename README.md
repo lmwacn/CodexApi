@@ -162,10 +162,18 @@ curl --fail --silent --show-error \
 
 ### 本机管理 CLI
 
-在仓库根目录安装 `hca`。以下命令将它放入常用的用户级命令目录，请确保该目录在 `PATH` 中。
+安装 Go 1.22 或更新版本后，可以直接从 GitHub 安装 `hca`。以下命令将它放入用户级命令目录。
 
 ```sh
 mkdir -p "$HOME/.local/bin"
+GOBIN="$HOME/.local/bin" go install github.com/lmwacn/CodexApi/cmd/hca@main
+export PATH="$HOME/.local/bin:$PATH"
+hca --help
+```
+
+如果已经克隆仓库，也可以从仓库根目录安装当前检出的版本。
+
+```sh
 GOBIN="$HOME/.local/bin" go install ./cmd/hca
 ```
 
