@@ -141,3 +141,21 @@ WHERE id = 123;
 ```
 
 用量库包含提示词和 IP，备份及访问权限按业务需要管理。下载签名及 Authorization 请求头不进入用量表。
+
+### 只读管理 API
+
+在服务的 `EnvironmentFile` 中配置独立的 `CODEX_ADMIN_TOKEN` 后重启服务。可用 `openssl rand -hex 32` 生成 token。使用 `Authorization: Bearer <管理员 token>` 调用下列接口。
+
+| 接口 | 返回内容 |
+| --- | --- |
+| `GET /v1/admin/keys` | 当前配置的 Key ID 列表。 |
+| `GET /v1/admin/usage` | 按 Key 汇总请求状态、请求张数、生成张数和交付张数。支持 `key_id` 筛选。 |
+| `GET /v1/admin/requests` | 最近的请求明细，包含 IP、提示词、参考图数量、任务状态及图片记录。支持 `key_id` 筛选。 |
+
+用量汇总包含已经移除的 Key 的历史记录。明细按请求 ID 从新到旧返回，`limit` 默认 20，最大 50。响应含 `next_before` 时，把其值作为下一页的 `before` 参数。
+
+```sh
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer ${CODEX_ADMIN_TOKEN:?请先配置管理员 token}" \
+  'http://127.0.0.1:8080/v1/admin/requests?key_id=default&limit=10'
+```

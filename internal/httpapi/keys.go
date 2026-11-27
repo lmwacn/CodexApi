@@ -57,16 +57,24 @@ func LoadKeys(legacyToken, filename string) (Keyring, error) {
 }
 
 func (keys Keyring) authorize(r *http.Request) (string, bool) {
+	digest, ok := bearerHash(r)
+	if !ok {
+		return "", false
+	}
+	id, ok := keys.keys[digest]
+	return id, ok
+}
+
+func bearerHash(r *http.Request) ([sha256.Size]byte, bool) {
 	headers := r.Header.Values("Authorization")
 	if len(headers) != 1 {
-		return "", false
+		return [sha256.Size]byte{}, false
 	}
 	scheme, token, ok := strings.Cut(headers[0], " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return "", false
+		return [sha256.Size]byte{}, false
 	}
-	id, ok := keys.keys[sha256.Sum256([]byte(token))]
-	return id, ok
+	return sha256.Sum256([]byte(token)), true
 }
 
 func TrustedProxies(value string) ([]netip.Prefix, error) {

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 type Options struct {
 	Audit          *usage.Store
 	TrustedProxies []netip.Prefix
+	AdminTokenHash *[sha256.Size]byte
 }
 
 type handler struct {
@@ -28,6 +30,11 @@ func New(keys Keyring, images *imagegen.Service, references imagegen.ReferenceRe
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/images/generations", api.generate)
 	mux.HandleFunc("GET /v1/images/jobs/{id}", api.getJob)
+	if options.AdminTokenHash != nil && options.Audit != nil {
+		mux.HandleFunc("GET /v1/admin/keys", api.adminOnly(api.adminKeys))
+		mux.HandleFunc("GET /v1/admin/usage", api.adminOnly(api.adminUsage))
+		mux.HandleFunc("GET /v1/admin/requests", api.adminOnly(api.adminRequests))
+	}
 	return mux
 }
 

@@ -80,7 +80,7 @@ func (cli CLI) Generate(ctx context.Context, req imagegen.Request, receive func(
 	for _, variable := range os.Environ() {
 		name, _, _ := strings.Cut(variable, "=")
 		switch name {
-		case "CODEX_API_TOKEN", "CODEX_API_KEYS_FILE", "CODEX_USAGE_DB_PATH", "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET",
+		case "CODEX_API_TOKEN", "CODEX_ADMIN_TOKEN", "CODEX_API_KEYS_FILE", "CODEX_USAGE_DB_PATH", "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET",
 			"COS_SECRET_ID", "COS_SECRET_KEY", "COS_SESSION_TOKEN":
 			continue
 		default:

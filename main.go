@@ -22,6 +22,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	admin, err := httpapi.AdminTokenHash(keys, os.Getenv("CODEX_ADMIN_TOKEN"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	trusted, err := httpapi.TrustedProxies(os.Getenv("CODEX_TRUSTED_PROXY_CIDRS"))
 	if err != nil {
 		log.Fatal(err)
@@ -48,7 +52,7 @@ func main() {
 	server := &http.Server{
 		Addr: *addr,
 		Handler: httpapi.New(keys, imagegen.New(generator, store), references,
-			httpapi.Options{Audit: audit, TrustedProxies: trusted}),
+			httpapi.Options{Audit: audit, TrustedProxies: trusted, AdminTokenHash: admin}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       requestTimeout,
 		WriteTimeout:      requestTimeout + imagegen.GenerationTimeout + imagegen.StorageTimeout + 15*time.Second,
