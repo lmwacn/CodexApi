@@ -1,8 +1,7 @@
-package main
+package httpapi
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"image"
 	"image/jpeg"
@@ -20,11 +19,19 @@ import (
 
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
+	"github.com/lmwacn/CodexApi/internal/codex"
+	"github.com/lmwacn/CodexApi/internal/imagegen"
+	"github.com/lmwacn/CodexApi/internal/storage"
 )
 
 func TestBatchWithReferences(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TEST_IMAGE_DIR", dir)
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Mkdir(filepath.Join(dir, "generated_images"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	var pngImage bytes.Buffer
 	if err := png.Encode(&pngImage, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
 		t.Fatal(err)
@@ -59,8 +66,8 @@ test "$refs" -eq 2
 cat > /dev/null
 thread=01a218e7-1804-76c2-8f5b-995cf0b8e296
 printf '{"type":"thread.started","thread_id":"%s"}\n' "$thread"
-mkdir "$TEST_IMAGE_DIR/$thread"
-cp "$TEST_IMAGE_DIR/fixture.png" "$TEST_IMAGE_DIR/$thread/result.png"
+mkdir "$TEST_IMAGE_DIR/generated_images/$thread"
+cp "$TEST_IMAGE_DIR/fixture.png" "$TEST_IMAGE_DIR/generated_images/$thread/result.png"
 printf '{"type":"turn.completed"}\n'
 `
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
@@ -69,6 +76,17 @@ printf '{"type":"turn.completed"}\n'
 
 	var uploads atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			switch r.URL.Path {
+			case "/test-bucket/references/colors.png":
+				_, _ = w.Write(pngImage.Bytes())
+			case "/test-bucket/references/layout.jpg":
+				_, _ = w.Write(jpegImage.Bytes())
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
 		data, err := io.ReadAll(r.Body)
 		if err != nil || !bytes.Equal(data, pngImage.Bytes()) || r.Method != http.MethodPut {
 			t.Errorf("unexpected OSS request: %s %s (%v)", r.Method, r.URL.Path, err)
@@ -83,15 +101,12 @@ printf '{"type":"turn.completed"}\n'
 	client := oss.NewClient(oss.LoadDefaultConfig().WithRegion("us-west-1").
 		WithEndpoint(origin.URL).WithUsePathStyle(true).WithDisableUploadCRC64Check(true).
 		WithCredentialsProvider(credentials.NewStaticCredentialsProvider("test-id", "test-secret")))
-	api := &imageAPI{
-		token:  sha256.Sum256([]byte("test-token")),
-		codex:  codexCLI{binary: binary, imageRoot: dir},
-		images: &imageStore{client: client, bucket: "test-bucket", host: "images.example.com"},
-		jobs:   make(map[string]imageJob),
+	generator, err := codex.Find()
+	if err != nil {
+		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/images/generations", api.generate)
-	mux.HandleFunc("GET /v1/images/jobs/{id}", api.getJob)
+	store := storage.NewOSS(client, "test-bucket", "images.example.com")
+	mux := New("test-token", imagegen.New(generator, store), store)
 
 	for _, want := range []struct {
 		status string
@@ -141,7 +156,7 @@ printf '{"type":"turn.completed"}\n'
 			poll.Header.Set("Authorization", "Bearer test-token")
 			result := httptest.NewRecorder()
 			mux.ServeHTTP(result, poll)
-			var job imageJob
+			var job jobResponse
 			if err := json.Unmarshal(result.Body.Bytes(), &job); err != nil || result.Code != http.StatusOK {
 				t.Fatalf("poll: %d %s (%v)", result.Code, result.Body, err)
 			}
@@ -161,5 +176,16 @@ printf '{"type":"turn.completed"}\n'
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+
+	post := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(
+		`{"prompt":"Combine the two references","reference_objects":["references/colors.png","references/layout.jpg"]}`))
+	post.Header.Set("Content-Type", "application/json")
+	post.Header.Set("Authorization", "Bearer test-token")
+	received := httptest.NewRecorder()
+	mux.ServeHTTP(received, post)
+	if received.Code != http.StatusOK || received.Header().Get("Content-Type") != "image/png" ||
+		!bytes.Equal(received.Body.Bytes(), pngImage.Bytes()) {
+		t.Fatalf("object references and direct PNG: %d %s", received.Code, received.Body)
 	}
 }

@@ -2,7 +2,7 @@
 
 线上接口的鉴权、请求参数和调用示例见 [使用文档](USAGE.md)。
 
-通过 HTTP 调用 Codex CLI 的内置生图功能。服务一次处理一张图，也可以将图片上传到阿里云 OSS 并返回限时下载链接。
+通过 HTTP 调用 Codex CLI 的内置生图功能。服务逐张生成图片，可通过 OSS 或 COS 提供限时下载链接。
 
 ## 运行
 
@@ -38,9 +38,9 @@ curl --fail-with-body --max-time 195 \
 | `413` | 请求体或参考图超过大小限制 |
 | `415` | 请求类型应为 `application/json` 或 `multipart/form-data` |
 | `429` | 已有生图任务正在运行 |
-| `502` | Codex 生图或 OSS 上传失败 |
-| `503` | 请求链接模式，但服务未启用 OSS |
-| `504` | 生图或上传超时 |
+| `502` | Codex 生图、对象存储读写或签名失败 |
+| `503` | 请求的模式依赖未配置的对象存储能力 |
+| `504` | 生图、上传或读取参考图超时 |
 
 ## 部署到 Linux
 
@@ -80,8 +80,29 @@ sudo systemctl enable --now codexapi.service
 
 从外部网络调用时，通过 HTTPS 反向代理访问 `127.0.0.1:8080`。代理需转发 `Authorization`，允许约 25 MiB 的表单请求，并为带参考图的同步请求留出最多 270 秒的代理超时。
 
-### 启用 OSS 下载链接
+### 配置对象存储
 
-为服务配置 `CODEX_OSS_BUCKET`、`CODEX_OSS_REGION`、`CODEX_OSS_DOWNLOAD_HOST`、`OSS_ACCESS_KEY_ID` 和 `OSS_ACCESS_KEY_SECRET`。将配置放到仅 root 可读的 `EnvironmentFile`，再重启服务。OSS 密钥需要该私有桶 `generated/` 前缀下的 `oss:PutObject` 和 `oss:GetObject` 权限。
+每个服务实例选用一个存储后端。将配置放到仅 root 可读的 `EnvironmentFile`，再重启服务。没有存储配置时仍可直接返回单张 PNG。
 
-下载域名通过 ESA 的 HTTPS 回源指向 OSS 桶域名，回源 Host 使用 OSS 桶域名，保留签名查询参数。为该子域名配置绕过缓存，让每个请求都由 OSS 校验签名及有效期。为 `generated/` 配置生命周期以清理已过期的图片。
+| 后端 | 配置 |
+| --- | --- |
+| 阿里云 OSS | `CODEX_STORAGE_PROVIDER=oss`，添加 `CODEX_OSS_BUCKET`、`CODEX_OSS_REGION`、`CODEX_OSS_DOWNLOAD_HOST`、`OSS_ACCESS_KEY_ID` 和 `OSS_ACCESS_KEY_SECRET`。已有 OSS 配置可省略 `CODEX_STORAGE_PROVIDER`。 |
+| 腾讯云 COS | `CODEX_STORAGE_PROVIDER=cos`，添加 `CODEX_COS_BUCKET_URL`、`COS_SECRET_ID` 和 `COS_SECRET_KEY`。桶地址使用 `https://<bucket-appid>.cos.<region>.myqcloud.com`。使用临时凭据时再设置 `COS_SESSION_TOKEN`，并在凭据过期前轮换。 |
+
+两种后端都使用私有桶。服务凭据需要 `generated/*` 的上传和读取权限，为该前缀配置生命周期以清理过期图片。OSS 下载域名经 ESA 回源时使用 OSS 桶域名作为回源 Host，保留全部签名查询参数，并配置绕过缓存。COS 签名链接使用配置的桶地址。
+
+从桶读取参考图需配置 `CODEX_REFERENCE_PREFIX`，例如 `references/`，并为服务凭据授予该前缀的读取权限。客户端传入当前配置桶中的完整对象键。两种后端都可通过同一个 JSON 字段 `reference_objects` 接收对象键。
+
+## 代码目录与扩展方式
+
+| 位置 | 职责 |
+| --- | --- |
+| `main.go` | 读取启动配置，组装依赖并启动 HTTP 服务。 |
+| `internal/httpapi` | 校验 Bearer token、解析请求、整理参考图和写 HTTP 响应。 |
+| `internal/imagegen` | 调用生成器、管理批量任务进度、协调图片保存和签名。定义生成器及存储接口。 |
+| `internal/codex` | 调用 Codex CLI、传递参考图、读取生成的 PNG。 |
+| `internal/storage` | OSS 和 COS 适配器，以及按配置选择提供方、限制参考图读取前缀。 |
+
+新增响应格式时，在 `httpapi` 增加格式选择和对应的响应函数。新增存储时，实现 `imagegen.ImageStore`，再在启动配置中注册；支持从存储读取参考图时，再实现 `imagegen.ReferenceReader`。
+
+后续扩展多 Key 时，鉴权层可为调用方提供稳定的 `key_id`，通过请求上下文传给单张和后台批量任务。用量采集可以在生成流程记录每张图片的实际尝试和结果，再按 Key 和任务聚合。若要统计上游 Codex 凭据的消耗，可另记上游凭据 ID。原始密钥只参与鉴权。

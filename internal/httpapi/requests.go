@@ -1,18 +1,22 @@
-package main
+package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/lmwacn/CodexApi/internal/imagegen"
 )
 
 const (
@@ -20,12 +24,14 @@ const (
 	maxReferences     = 4
 	maxReferenceBytes = 6 << 20
 	maxMultipartBytes = maxReferences*maxReferenceBytes + (64 << 10)
+	maxBodyBytes      = 16 << 10
 )
 
 type imageRequest struct {
-	Prompt         string `json:"prompt"`
-	ResponseFormat string `json:"response_format"`
-	N              *int   `json:"n"`
+	Prompt         string   `json:"prompt"`
+	ResponseFormat string   `json:"response_format"`
+	N              *int     `json:"n"`
+	ReferenceKeys  []string `json:"reference_objects"`
 	dir            string
 	references     []string
 }
@@ -39,7 +45,9 @@ func (input imageRequest) count() int {
 
 func (input imageRequest) cleanup() {
 	if input.dir != "" {
-		removeTemp(input.dir)
+		if err := os.RemoveAll(input.dir); err != nil {
+			log.Printf("清理参考图失败: %v", err)
+		}
 	}
 }
 
@@ -86,13 +94,49 @@ func readImageRequest(w http.ResponseWriter, r *http.Request) (imageRequest, *in
 	if input.Prompt == "" {
 		return input, badInput("请求需要包含非空的 prompt 字符串")
 	}
-	if input.ResponseFormat != "" && input.ResponseFormat != "png" && input.ResponseFormat != "url" {
-		return input, badInput("response_format 需要是 png 或 url")
-	}
 	if input.count() < 1 || input.count() > maxOutputs {
 		return input, badInput("n 需要是 1 到 4 的整数")
 	}
+	if len(input.ReferenceKeys) > maxReferences {
+		return input, badInput("reference_objects 最多包含 4 个对象键")
+	}
 	return input, nil
+}
+
+func (input *imageRequest) loadObjects(ctx context.Context, reader imagegen.ReferenceReader) *inputError {
+	if len(input.ReferenceKeys) == 0 {
+		return nil
+	}
+	if reader == nil {
+		return &inputError{http.StatusServiceUnavailable, "未配置对象存储参考图"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, imagegen.StorageTimeout)
+	defer cancel()
+	for _, key := range input.ReferenceKeys {
+		body, err := reader.OpenReference(ctx, key)
+		if errors.Is(err, imagegen.ErrReferenceScope) {
+			return badInput(err.Error())
+		}
+		if err != nil {
+			return referenceReadError(ctx)
+		}
+		saveErr := input.saveReference(body, func(error) *inputError { return referenceReadError(ctx) })
+		body.Close()
+		if ctx.Err() != nil {
+			return referenceReadError(ctx)
+		}
+		if saveErr != nil {
+			return saveErr
+		}
+	}
+	return nil
+}
+
+func referenceReadError(ctx context.Context) *inputError {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &inputError{http.StatusGatewayTimeout, "读取参考图超时"}
+	}
+	return &inputError{http.StatusBadGateway, "无法读取参考图对象"}
 }
 
 func (input *imageRequest) readMultipart(r *http.Request) *inputError {
@@ -114,7 +158,9 @@ func (input *imageRequest) readMultipart(r *http.Request) *inputError {
 			if part.FileName() == "" || len(input.references) == maxReferences {
 				return badInput("reference_images 需要是文件，最多 4 张")
 			}
-			if err := input.saveReference(part); err != nil {
+			if err := input.saveReference(part, func(err error) *inputError {
+				return bodyError(err, "multipart 请求体过大", "参考图上传失败")
+			}); err != nil {
 				return err
 			}
 			continue
@@ -145,7 +191,7 @@ func (input *imageRequest) readMultipart(r *http.Request) *inputError {
 	}
 }
 
-func (input *imageRequest) saveReference(src io.Reader) *inputError {
+func (input *imageRequest) saveReference(src io.Reader, readFailure func(error) *inputError) *inputError {
 	const failure = "暂时无法保存参考图"
 	if input.dir == "" {
 		dir, err := os.MkdirTemp("", "codexapi-refs-")
@@ -163,7 +209,7 @@ func (input *imageRequest) saveReference(src io.Reader) *inputError {
 
 	size, err := io.Copy(file, io.LimitReader(src, maxReferenceBytes+1))
 	if err != nil {
-		return bodyError(err, "multipart 请求体过大", "参考图上传失败")
+		return readFailure(err)
 	}
 	if size > maxReferenceBytes {
 		return &inputError{http.StatusRequestEntityTooLarge, "单张参考图超过 6 MiB"}

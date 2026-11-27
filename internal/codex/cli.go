@@ -1,4 +1,4 @@
-package main
+package codex
 
 import (
 	"bytes"
@@ -21,31 +21,31 @@ const maxImageBytes = 25 << 20
 
 var threadIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-type codexCLI struct {
+type CLI struct {
 	binary    string
 	imageRoot string
 }
 
-func findCodex() (codexCLI, error) {
+func Find() (CLI, error) {
 	binary, err := exec.LookPath("codex")
 	if err != nil {
-		return codexCLI{}, fmt.Errorf("找不到 Codex CLI: %w", err)
+		return CLI{}, fmt.Errorf("找不到 Codex CLI: %w", err)
 	}
 	home := os.Getenv("CODEX_HOME")
 	if home == "" {
 		userHome, err := os.UserHomeDir()
 		if err != nil {
-			return codexCLI{}, err
+			return CLI{}, err
 		}
 		home = filepath.Join(userHome, ".codex")
 	}
 	if !filepath.IsAbs(home) {
-		return codexCLI{}, errors.New("CODEX_HOME 需要使用绝对路径")
+		return CLI{}, errors.New("CODEX_HOME 需要使用绝对路径")
 	}
-	return codexCLI{binary: binary, imageRoot: filepath.Join(home, "generated_images")}, nil
+	return CLI{binary: binary, imageRoot: filepath.Join(home, "generated_images")}, nil
 }
 
-func (cli codexCLI) generate(ctx context.Context, prompt string, references []string) ([]byte, error) {
+func (cli CLI) Generate(ctx context.Context, prompt string, references []string) ([]byte, error) {
 	workDir, err := os.MkdirTemp("", "codexapi-")
 	if err != nil {
 		return nil, err
@@ -66,7 +66,12 @@ func (cli codexCLI) generate(ctx context.Context, prompt string, references []st
 	cmd := exec.CommandContext(ctx, cli.binary, append(args, "-")...)
 	cmd.Dir = workDir
 	for _, variable := range os.Environ() {
-		if !strings.HasPrefix(variable, tokenEnv+"=") && !strings.HasPrefix(variable, "OSS_ACCESS_KEY_") {
+		name, _, _ := strings.Cut(variable, "=")
+		switch name {
+		case "CODEX_API_TOKEN", "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET",
+			"COS_SECRET_ID", "COS_SECRET_KEY", "COS_SESSION_TOKEN":
+			continue
+		default:
 			cmd.Env = append(cmd.Env, variable)
 		}
 	}
