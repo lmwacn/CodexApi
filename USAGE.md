@@ -17,8 +17,8 @@ CODEX_API_BASE_URL=http://127.0.0.1:8080
 | `prompt` | 字符串，必填 | 描述想要的图片，例如主体、构图和风格。去除首尾空白后不能为空。 |
 | `n` | 整数，选填 | 生成张数，可填 1 到 4，默认 1。 |
 | `response_format` | 字符串，选填 | 单张默认返回 `png`，也可选 `url`。多张默认返回下载链接，使用 `url` 或省略该字段。 |
-| `reference_images` | 文件，选填 | 仅用于表单。每张图使用一个同名字段，按提交顺序传给 Codex，最多 4 张。 |
-| `reference_objects` | 字符串数组，选填 | 仅用于 JSON。填写已配置 OSS 或 COS 桶的对象键，按顺序传给 Codex，最多 4 个。 |
+| `reference_images` | 文件，选填 | 仅用于表单。每张图使用一个同名字段，按提交顺序传给 Codex，最多 5 张。 |
+| `reference_objects` | 字符串数组，选填 | 仅用于 JSON。填写已配置 OSS 或 COS 桶的对象键，按顺序传给 Codex，最多 5 个。 |
 
 每个 JSON 请求接收一个对象，大小上限为 16 KiB。参考图支持 PNG 和 JPEG，每张最多 6 MiB，宽高各不超过 4096 像素。使用 `curl -F` 时由 curl 自动设置表单请求头。
 

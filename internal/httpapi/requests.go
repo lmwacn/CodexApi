@@ -21,7 +21,7 @@ import (
 
 const (
 	maxOutputs        = 4
-	maxReferences     = 4
+	maxReferences     = 5
 	maxReferenceBytes = 6 << 20
 	maxMultipartBytes = maxReferences*maxReferenceBytes + (64 << 10)
 	maxBodyBytes      = 16 << 10
@@ -98,7 +98,7 @@ func readImageRequest(w http.ResponseWriter, r *http.Request) (imageRequest, *in
 		return input, badInput("n 需要是 1 到 4 的整数")
 	}
 	if len(input.ReferenceKeys) > maxReferences {
-		return input, badInput("reference_objects 最多包含 4 个对象键")
+		return input, badInput(fmt.Sprintf("reference_objects 最多包含 %d 个对象键", maxReferences))
 	}
 	return input, nil
 }
@@ -156,7 +156,7 @@ func (input *imageRequest) readMultipart(r *http.Request) *inputError {
 		name := part.FormName()
 		if name == "reference_images" {
 			if part.FileName() == "" || len(input.references) == maxReferences {
-				return badInput("reference_images 需要是文件，最多 4 张")
+				return badInput(fmt.Sprintf("reference_images 需要是文件，最多 %d 张", maxReferences))
 			}
 			if err := input.saveReference(part, func(err error) *inputError {
 				return bodyError(err, "multipart 请求体过大", "参考图上传失败")

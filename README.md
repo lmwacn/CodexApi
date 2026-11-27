@@ -29,7 +29,7 @@ curl --fail-with-body --max-time 195 \
 
 需要下载链接时，请传入 `{"prompt":"白底上的蓝色圆形","response_format":"url"}`。成功响应为 JSON，包含 `url` 和 UTC 格式的 `expires_at`。链接有效期为 15 分钟，可直接使用 HTTPS GET 下载。单张请求省略 `response_format` 或传入 `png` 时直接返回 PNG。
 
-传入 `n` 可请求最多 4 张图。批量请求返回任务 ID，完成后通过查询任务获取下载链接。上传参考图使用 `multipart/form-data`，支持最多 4 张图。示例见 [使用文档](USAGE.md)。
+传入 `n` 可请求最多 4 张成品图。批量请求返回任务 ID，完成后通过查询任务获取下载链接。每次最多可上传或引用 5 张参考图。示例见 [使用文档](USAGE.md)。
 
 | 状态码 | 含义 |
 | --- | --- |
@@ -78,7 +78,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now codexapi.service
 ```
 
-从外部网络调用时，通过 HTTPS 反向代理访问 `127.0.0.1:8080`。代理需转发 `Authorization`，允许约 25 MiB 的表单请求，并为带参考图的同步请求留出最多 270 秒的代理超时。
+从外部网络调用时，通过 HTTPS 反向代理访问 `127.0.0.1:8080`。代理需转发 `Authorization`，允许至少 31 MiB 的表单请求，并为带参考图的同步请求留出最多 270 秒的代理超时。
 
 ### 配置对象存储
 
