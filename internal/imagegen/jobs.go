@@ -59,22 +59,14 @@ func (s *Service) Job(id string) (Job, bool) {
 func (s *Service) runJob(ctx context.Context, id string, req Request, release func()) {
 	var failed string
 	refs := make([]ObjectRef, 0, req.Count)
-	for index := 1; index <= req.Count; index++ {
-		variation := req
-		variation.Prompt = fmt.Sprintf("Create variation %d of %d for this description.\n\n%s", index, req.Count, req.Prompt)
-		image, err := s.Generate(ctx, variation)
-		if err != nil {
-			failed = fmt.Sprintf("第 %d 张图片生成失败", index)
-			log.Printf("任务 %s %s: %v", id, failed, err)
-			break
-		}
+	genCtx, stopGeneration := context.WithTimeout(ctx, time.Duration(req.Count)*GenerationTimeout)
+	err := s.generator.Generate(genCtx, req, func(image Image) error {
 		uploadCtx, cancel := context.WithTimeout(ctx, StorageTimeout)
 		ref, err := s.store.Put(uploadCtx, image)
 		cancel()
 		if err != nil {
-			failed = fmt.Sprintf("第 %d 张图片上传失败", index)
-			log.Printf("任务 %s %s: %v", id, failed, err)
-			break
+			failed = fmt.Sprintf("第 %d 张图片上传失败", len(refs)+1)
+			return err
 		}
 		refs = append(refs, ref)
 		s.jobMu.Lock()
@@ -82,6 +74,14 @@ func (s *Service) runJob(ctx context.Context, id string, req Request, release fu
 		job.Completed = len(refs)
 		s.jobs[id] = job
 		s.jobMu.Unlock()
+		return nil
+	})
+	stopGeneration()
+	if err != nil {
+		if failed == "" {
+			failed = fmt.Sprintf("生成未完成，已取得 %d/%d 张图片", len(refs), req.Count)
+		}
+		log.Printf("任务 %s %s: %v", id, failed, err)
 	}
 
 	expiresAt := time.Now().UTC().Add(linkLifetime)
@@ -106,6 +106,8 @@ func (s *Service) runJob(ctx context.Context, id string, req Request, release fu
 		job.Status = "failed"
 	} else if len(links) < job.Total {
 		job.Status = "partial"
+	} else {
+		failed = ""
 	}
 	job.Completed = len(links)
 	job.Images = links

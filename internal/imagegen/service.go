@@ -17,7 +17,7 @@ const (
 )
 
 type Generator interface {
-	Generate(ctx context.Context, prompt string, references []string) ([]byte, error)
+	Generate(ctx context.Context, req Request, receive func(Image) error) error
 }
 
 type Image struct {
@@ -74,13 +74,17 @@ func (s *Service) CanPublish() bool {
 }
 
 func (s *Service) Generate(ctx context.Context, req Request) (Image, error) {
+	var image Image
 	ctx, cancel := context.WithTimeout(ctx, GenerationTimeout)
 	defer cancel()
-	data, err := s.generator.Generate(ctx, req.Prompt, req.References)
+	err := s.generator.Generate(ctx, req, func(result Image) error {
+		image = result
+		return nil
+	})
 	if ctx.Err() != nil {
 		return Image{}, ctx.Err()
 	}
-	return Image{Data: data, ContentType: "image/png"}, err
+	return image, err
 }
 
 func (s *Service) Publish(ctx context.Context, image Image) (DownloadLink, error) {

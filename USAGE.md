@@ -63,7 +63,7 @@ curl --fail --silent --show-error --max-time 215 \
 
 ## 使用多张参考图生成多张图片
 
-一次提交两张参考图并生成两张成品。每张成品都会使用同一组参考图。纯文字批量生成也可以使用 JSON，例如 `{"prompt":"两张风格不同的湖边公园插画","n":2}`。需要单张带参考图时，省略 `n` 或填写 `1`，服务会同步返回结果。
+一次提交两张参考图并生成两张成品。整批只启动一次 Codex 会话。Codex 先理解给定的提示词和参考图，再为各张成品选择相关参考图并逐张出图。若需要一一对应，请在提示词中明确给出对应关系。纯文字批量生成也可以使用 JSON，例如 `{"prompt":"两张风格不同的湖边公园插画","n":2}`。需要单张带参考图时，省略 `n` 或填写 `1`，服务会同步返回结果。
 
 ```sh
 job=$(curl --fail --silent --show-error --max-time 75 \
@@ -86,7 +86,7 @@ curl --fail --silent --show-error --max-time 15 \
 
 | `status` | 含义 |
 | --- | --- |
-| `running` | 正在生成，`completed` 表示已上传的张数。 |
+| `running` | 正在生成或上传。`completed` 表示已上传的张数。Codex 会话结束后，服务开始上传。 |
 | `succeeded` | 全部完成，按顺序读取 `images` 中的 `url` 和 `expires_at`。 |
 | `partial` | 遇到错误后停止，`images` 包含已经成功的结果，`error` 说明失败原因。 |
 | `failed` | 没有可下载的结果，查看 `error`。 |

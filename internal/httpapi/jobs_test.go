@@ -63,11 +63,24 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 test "$refs" -eq 2
-cat > /dev/null
+prompt=$(cat)
+case "$prompt" in
+  *"Generate exactly 2 independent PNG files"*) requested=2 ;;
+  *"Generate exactly one image"*) requested=1 ;;
+  *) exit 1 ;;
+esac
+printf '%s\n' "$requested" >> "$TEST_IMAGE_DIR/invocations"
 thread=01a218e7-1804-76c2-8f5b-995cf0b8e296
 printf '{"type":"thread.started","thread_id":"%s"}\n' "$thread"
 mkdir "$TEST_IMAGE_DIR/generated_images/$thread"
-cp "$TEST_IMAGE_DIR/fixture.png" "$TEST_IMAGE_DIR/generated_images/$thread/result.png"
+count=$requested
+case "$prompt" in *"fixture for missing output"*) count=1 ;; esac
+i=1
+while [ "$i" -le "$count" ]; do
+    cp "$TEST_IMAGE_DIR/fixture.png" "$TEST_IMAGE_DIR/generated_images/$thread/result-$i.png"
+    i=$((i + 1))
+done
+if [ "$count" -lt "$requested" ]; then exit 1; fi
 printf '{"type":"turn.completed"}\n'
 `
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
@@ -109,12 +122,18 @@ printf '{"type":"turn.completed"}\n'
 	mux := New("test-token", imagegen.New(generator, store), store)
 
 	for _, want := range []struct {
+		prompt string
 		status string
 		count  int
-	}{{"succeeded", 2}, {"partial", 1}} {
+		err    string
+	}{
+		{"Combine the attached references.", "succeeded", 2, ""},
+		{"Combine the attached references.", "partial", 1, "第 2 张图片上传失败"},
+		{"fixture for missing output", "partial", 1, "生成未完成，已取得 1/2 张图片"},
+	} {
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
-		if err := form.WriteField("prompt", "Combine the attached references."); err != nil {
+		if err := form.WriteField("prompt", want.prompt); err != nil {
 			t.Fatal(err)
 		}
 		if err := form.WriteField("n", "2"); err != nil {
@@ -161,7 +180,7 @@ printf '{"type":"turn.completed"}\n'
 				t.Fatalf("poll: %d %s (%v)", result.Code, result.Body, err)
 			}
 			if job.Status != "running" {
-				if job.Status != want.status || job.Completed != want.count || len(job.Images) != want.count {
+				if job.Status != want.status || job.Completed != want.count || len(job.Images) != want.count || job.Error != want.err {
 					t.Fatalf("unexpected job: %+v", job)
 				}
 				for _, link := range job.Images {
@@ -187,5 +206,9 @@ printf '{"type":"turn.completed"}\n'
 	if received.Code != http.StatusOK || received.Header().Get("Content-Type") != "image/png" ||
 		!bytes.Equal(received.Body.Bytes(), pngImage.Bytes()) {
 		t.Fatalf("object references and direct PNG: %d %s", received.Code, received.Body)
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "invocations"))
+	if err != nil || string(calls) != "2\n2\n2\n1\n" {
+		t.Fatalf("expected one Codex invocation per request: %q (%v)", calls, err)
 	}
 }
