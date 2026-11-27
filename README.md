@@ -162,20 +162,20 @@ curl --fail --silent --show-error \
 
 ### 本机管理 CLI
 
-在仓库根目录安装 `hua-codexapi`。以下命令将它放入常用的用户级命令目录，请确保该目录在 `PATH` 中。
+在仓库根目录安装 `hca`。以下命令将它放入常用的用户级命令目录，请确保该目录在 `PATH` 中。
 
 ```sh
 mkdir -p "$HOME/.local/bin"
-GOBIN="$HOME/.local/bin" go install ./cmd/hua-codexapi
+GOBIN="$HOME/.local/bin" go install ./cmd/hca
 ```
 
 在调用环境中注入独立的 `CODEX_ADMIN_TOKEN`。要查询远程服务，将 `CODEX_API_BASE_URL` 设为部署方提供的 HTTPS 地址。CLI 默认连接 `http://127.0.0.1:8080`。
 
 ```sh
-hua-codexapi keys
-hua-codexapi usage -k default
-hua-codexapi req -k default -n 10
-hua-codexapi req -k default -n 10 -before 123
+hca keys
+hca usage -k default
+hca req -k default -n 10
+hca req -k default -n 10 -before 123
 ```
 
-分页时，用上次响应的 `next_before` 替换示例中的 `123`。命令输出 JSON，可在脚本中使用。也可以在自己的 Bash 或 Zsh 配置中加上 `alias hca='hua-codexapi'`，例如用 `hca keys` 查询。
+分页时，用上次响应的 `next_before` 替换示例中的 `123`。命令输出 JSON，可在脚本中使用。

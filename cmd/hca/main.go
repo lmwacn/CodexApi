@@ -17,9 +17,9 @@ import (
 )
 
 const help = `用法
-  hua-codexapi keys
-  hua-codexapi usage [-k KEY]
-  hua-codexapi req [-k KEY] [-n LIMIT] [-before ID]
+  hca keys
+  hca usage [-k KEY]
+  hca req [-k KEY] [-n LIMIT] [-before ID]
 
 环境变量
   CODEX_API_BASE_URL  服务地址，默认 http://127.0.0.1:8080
@@ -68,7 +68,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 			path += "usage"
 		}
 	default:
-		return fmt.Errorf("未知命令 %q，请运行 hua-codexapi --help", command)
+		return fmt.Errorf("未知命令 %q，请运行 hca --help", command)
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -77,7 +77,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("命令包含多余参数，请运行 hua-codexapi --help")
+		return errors.New("命令包含多余参数，请运行 hca --help")
 	}
 
 	query := url.Values{}
